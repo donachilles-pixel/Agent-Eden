@@ -1,83 +1,232 @@
 """
 Author: Joon Sung Park (joonspk@stanford.edu)
+Modified: Support for Kimi (Moonshot) API
 
 File: gpt_structure.py
-Description: Wrapper functions for calling OpenAI APIs.
+Description: Wrapper functions for calling LLM APIs (OpenAI / Kimi).
 """
 import json
 import random
-import openai
 import time 
+import os
+
+# Try to import openai
+try:
+  import openai
+except ImportError:
+  openai = None
+  print("Warning: openai package not found. Trying openai-compatible client.")
 
 from utils import *
 
-openai.api_key = openai_api_key
+# ============================================================
+# OPENAI GLOBAL CONFIGURATION (for legacy v0.x API)
+# ============================================================
+# Configure openai immediately after importing utils
+if openai and not hasattr(openai, 'OpenAI'):
+  # Legacy v0.x API - set global config before any calls
+  openai.api_key = openai_api_key
+  if LLM_PROVIDER == "kimi":
+    openai.api_base = KIMI_BASE_URL
+    print(f"[LLM CONFIG] Set api_base to {KIMI_BASE_URL}")
+  elif LLM_PROVIDER == "deepseek":
+    openai.api_base = DEEPSEEK_BASE_URL
+    print(f"[LLM CONFIG] Set api_base to {DEEPSEEK_BASE_URL}")
+  else:
+    openai.api_base = OPENAI_BASE_URL
+    print(f"[LLM CONFIG] Set api_base to {OPENAI_BASE_URL}")
+
+# ============================================================
+# LLM CLIENT INITIALIZATION
+# ============================================================
+
+def init_llm_client():
+  """
+  Initialize the LLM client based on configuration.
+  Supports OpenAI, Kimi (Moonshot), and DeepSeek APIs.
+  Compatible with both old (0.x) and new (1.x) openai versions.
+  """
+  global LLM_PROVIDER, OPENAI_BASE_URL, OPENAI_MODEL
+  global KIMI_BASE_URL, KIMI_MODEL
+  global DEEPSEEK_BASE_URL, DEEPSEEK_MODEL
+  global openai_api_key
+  
+  if LLM_PROVIDER == "kimi":
+    model = KIMI_MODEL
+    provider_name = "Kimi"
+    base_url = KIMI_BASE_URL
+  elif LLM_PROVIDER == "deepseek":
+    model = DEEPSEEK_MODEL
+    provider_name = "DeepSeek"
+    base_url = DEEPSEEK_BASE_URL
+  else:
+    model = OPENAI_MODEL
+    provider_name = "OpenAI"
+    base_url = OPENAI_BASE_URL
+  
+  # Check openai version and initialize accordingly
+  client = None
+  try:
+    # Try new API (openai >= 1.0)
+    if hasattr(openai, 'OpenAI'):
+      client = openai.OpenAI(
+        api_key=openai_api_key,
+        base_url=base_url
+      )
+      print(f"[LLM] Using new OpenAI client (v1.x)")
+    else:
+      # Use old API (openai < 1.0)
+      openai.api_key = openai_api_key
+      if LLM_PROVIDER == "kimi":
+        openai.api_base = KIMI_BASE_URL
+      elif LLM_PROVIDER == "deepseek":
+        openai.api_base = DEEPSEEK_BASE_URL
+      else:
+        openai.api_base = OPENAI_BASE_URL
+      print(f"[LLM] Using legacy OpenAI client (v0.x)")
+  except Exception as e:
+    print(f"[LLM Warning] Failed to initialize client: {e}")
+    # Fallback to old API
+    openai.api_key = openai_api_key
+    if LLM_PROVIDER == "kimi":
+      openai.api_base = KIMI_BASE_URL
+    elif LLM_PROVIDER == "deepseek":
+      openai.api_base = DEEPSEEK_BASE_URL
+  
+  print(f"[LLM] Initialized {provider_name} API")
+  print(f"[LLM] Model: {model}")
+  print(f"[LLM] Base URL: {base_url}")
+  
+  return client, model
+
+# Initialize client
+LLM_CLIENT, CURRENT_MODEL = init_llm_client()
 
 def temp_sleep(seconds=0.1):
   time.sleep(seconds)
 
 def ChatGPT_single_request(prompt): 
+  """
+  Single request to LLM.
+  """
   temp_sleep()
-
-  completion = openai.ChatCompletion.create(
-    model="gpt-3.5-turbo", 
-    messages=[{"role": "user", "content": prompt}]
-  )
-  return completion["choices"][0]["message"]["content"]
+  
+  try:
+    if LLM_CLIENT:
+      # New OpenAI client style
+      completion = LLM_CLIENT.chat.completions.create(
+        model=CURRENT_MODEL,
+        messages=[{"role": "user", "content": prompt}]
+      )
+      return completion.choices[0].message.content
+    else:
+      # Legacy style (older openai versions) - ensure config is set
+      if LLM_PROVIDER == "kimi":
+        openai.api_base = KIMI_BASE_URL
+      elif LLM_PROVIDER == "deepseek":
+        openai.api_base = DEEPSEEK_BASE_URL
+      else:
+        openai.api_base = OPENAI_BASE_URL
+      openai.api_key = openai_api_key
+      
+      completion = openai.ChatCompletion.create(
+        model=CURRENT_MODEL,
+        messages=[{"role": "user", "content": prompt}]
+      )
+      return completion["choices"][0]["message"]["content"]
+  except Exception as e:
+    print(f"[LLM ERROR] {type(e).__name__}: {e}")
+    return f"ERROR: {str(e)}"
 
 
 # ============================================================================
-# #####################[SECTION 1: CHATGPT-3 STRUCTURE] ######################
+# #####################[SECTION 1: LLM STRUCTURE] ######################
 # ============================================================================
 
 def GPT4_request(prompt): 
   """
-  Given a prompt and a dictionary of GPT parameters, make a request to OpenAI
+  Given a prompt and a dictionary of GPT parameters, make a request to LLM
   server and returns the response. 
   ARGS:
     prompt: a str prompt
-    gpt_parameter: a python dictionary with the keys indicating the names of  
-                   the parameter and the values indicating the parameter 
-                   values.   
   RETURNS: 
-    a str of GPT-3's response. 
+    a str of LLM's response. 
   """
   temp_sleep()
 
   try: 
-    completion = openai.ChatCompletion.create(
-    model="gpt-4", 
-    messages=[{"role": "user", "content": prompt}]
-    )
-    return completion["choices"][0]["message"]["content"]
+    if LLM_CLIENT:
+      completion = LLM_CLIENT.chat.completions.create(
+        model=CURRENT_MODEL,
+        messages=[{"role": "user", "content": prompt}]
+      )
+      return completion.choices[0].message.content
+    else:
+      # Legacy style - ensure config is set
+      if LLM_PROVIDER == "kimi":
+        openai.api_base = KIMI_BASE_URL
+      elif LLM_PROVIDER == "deepseek":
+        openai.api_base = DEEPSEEK_BASE_URL
+      else:
+        openai.api_base = OPENAI_BASE_URL
+      openai.api_key = openai_api_key
+      
+      completion = openai.ChatCompletion.create(
+        model=CURRENT_MODEL,
+        messages=[{"role": "user", "content": prompt}]
+      )
+      return completion["choices"][0]["message"]["content"]
   
-  except: 
-    print ("ChatGPT ERROR")
+  except Exception as e: 
+    print(f"[LLM ERROR] {type(e).__name__}: {e}")
     return "ChatGPT ERROR"
 
 
 def ChatGPT_request(prompt): 
   """
-  Given a prompt and a dictionary of GPT parameters, make a request to OpenAI
-  server and returns the response. 
+  Given a prompt, make a request to LLM server and returns the response. 
   ARGS:
     prompt: a str prompt
-    gpt_parameter: a python dictionary with the keys indicating the names of  
-                   the parameter and the values indicating the parameter 
-                   values.   
   RETURNS: 
-    a str of GPT-3's response. 
+    a str of LLM's response. 
   """
-  # temp_sleep()
   try: 
-    completion = openai.ChatCompletion.create(
-    model="gpt-3.5-turbo", 
-    messages=[{"role": "user", "content": prompt}]
-    )
-    return completion["choices"][0]["message"]["content"]
+    # Debug: print current configuration
+    if debug:
+      print(f"[DEBUG] Provider: {LLM_PROVIDER}")
+      print(f"[DEBUG] Model: {CURRENT_MODEL}")
+      if not LLM_CLIENT:
+        print(f"[DEBUG] api_base: {openai.api_base}")
+        print(f"[DEBUG] api_key (first 10 chars): {openai.api_key[:10]}...")
+    
+    if LLM_CLIENT:
+      # New OpenAI client style (v1.x)
+      completion = LLM_CLIENT.chat.completions.create(
+        model=CURRENT_MODEL,
+        messages=[{"role": "user", "content": prompt}]
+      )
+      return completion.choices[0].message.content
+    else:
+      # Legacy style (v0.x) - ensure api_base is set correctly
+      if LLM_PROVIDER == "kimi":
+        openai.api_base = KIMI_BASE_URL
+      elif LLM_PROVIDER == "deepseek":
+        openai.api_base = DEEPSEEK_BASE_URL
+      else:
+        openai.api_base = OPENAI_BASE_URL
+      openai.api_key = openai_api_key
+      
+      completion = openai.ChatCompletion.create(
+        model=CURRENT_MODEL,
+        messages=[{"role": "user", "content": prompt}]
+      )
+      return completion["choices"][0]["message"]["content"]
   
-  except: 
-    print ("ChatGPT ERROR")
+  except Exception as e: 
+    print(f"[LLM ERROR] {type(e).__name__}: {e}")
+    # Print more debug info on error
+    if not LLM_CLIENT:
+      print(f"[DEBUG] api_base at error: {openai.api_base}")
     return "ChatGPT ERROR"
 
 
@@ -95,7 +244,7 @@ def GPT4_safe_generate_response(prompt,
   prompt += '{"output": "' + str(example_output) + '"}'
 
   if verbose: 
-    print ("CHAT GPT PROMPT")
+    print ("LLM PROMPT")
     print (prompt)
 
   for i in range(repeat): 
@@ -128,14 +277,13 @@ def ChatGPT_safe_generate_response(prompt,
                                    func_validate=None,
                                    func_clean_up=None,
                                    verbose=False): 
-  # prompt = 'GPT-3 Prompt:\n"""\n' + prompt + '\n"""\n'
   prompt = '"""\n' + prompt + '\n"""\n'
   prompt += f"Output the response to the prompt above in json. {special_instruction}\n"
   prompt += "Example output json:\n"
   prompt += '{"output": "' + str(example_output) + '"}'
 
   if verbose: 
-    print ("CHAT GPT PROMPT")
+    print ("LLM PROMPT")
     print (prompt)
 
   for i in range(repeat): 
@@ -146,10 +294,6 @@ def ChatGPT_safe_generate_response(prompt,
       curr_gpt_response = curr_gpt_response[:end_index]
       curr_gpt_response = json.loads(curr_gpt_response)["output"]
 
-      # print ("---ashdfaf")
-      # print (curr_gpt_response)
-      # print ("000asdfhia")
-      
       if func_validate(curr_gpt_response, prompt=prompt): 
         return func_clean_up(curr_gpt_response, prompt=prompt)
       
@@ -171,7 +315,7 @@ def ChatGPT_safe_generate_response_OLD(prompt,
                                    func_clean_up=None,
                                    verbose=False): 
   if verbose: 
-    print ("CHAT GPT PROMPT")
+    print ("LLM PROMPT")
     print (prompt)
 
   for i in range(repeat): 
@@ -196,53 +340,80 @@ def ChatGPT_safe_generate_response_OLD(prompt,
 
 def GPT_request(prompt, gpt_parameter): 
   """
-  Given a prompt and a dictionary of GPT parameters, make a request to OpenAI
+  Given a prompt and a dictionary of GPT parameters, make a request to LLM
   server and returns the response. 
-  ARGS:
-    prompt: a str prompt
-    gpt_parameter: a python dictionary with the keys indicating the names of  
-                   the parameter and the values indicating the parameter 
-                   values.   
-  RETURNS: 
-    a str of GPT-3's response. 
+  NOTE: This uses the legacy Completion API which may not be supported by Kimi/DeepSeek.
+  For Kimi/DeepSeek, we convert to ChatCompletion format.
   """
   temp_sleep()
   try: 
-    response = openai.Completion.create(
-                model=gpt_parameter["engine"],
-                prompt=prompt,
-                temperature=gpt_parameter["temperature"],
-                max_tokens=gpt_parameter["max_tokens"],
-                top_p=gpt_parameter["top_p"],
-                frequency_penalty=gpt_parameter["frequency_penalty"],
-                presence_penalty=gpt_parameter["presence_penalty"],
-                stream=gpt_parameter["stream"],
-                stop=gpt_parameter["stop"],)
-    return response.choices[0].text
-  except: 
-    print ("TOKEN LIMIT EXCEEDED")
+    # For Kimi/DeepSeek or modern APIs, use chat completion instead of text completion
+    if LLM_PROVIDER in ["kimi", "deepseek"] or LLM_CLIENT:
+      messages = [{"role": "user", "content": prompt}]
+      if LLM_CLIENT:
+        response = LLM_CLIENT.chat.completions.create(
+          model=CURRENT_MODEL,
+          messages=messages,
+          temperature=gpt_parameter.get("temperature", 0.7),
+          max_tokens=gpt_parameter.get("max_tokens", 150),
+          top_p=gpt_parameter.get("top_p", 1),
+          frequency_penalty=gpt_parameter.get("frequency_penalty", 0),
+          presence_penalty=gpt_parameter.get("presence_penalty", 0),
+          stop=gpt_parameter.get("stop", None)
+        )
+        return response.choices[0].message.content
+      else:
+        # Legacy style - ensure config is set
+        if LLM_PROVIDER == "kimi":
+          openai.api_base = KIMI_BASE_URL
+        elif LLM_PROVIDER == "deepseek":
+          openai.api_base = DEEPSEEK_BASE_URL
+        else:
+          openai.api_base = OPENAI_BASE_URL
+        openai.api_key = openai_api_key
+        
+        response = openai.ChatCompletion.create(
+          model=CURRENT_MODEL,
+          messages=messages,
+          temperature=gpt_parameter.get("temperature", 0.7),
+          max_tokens=gpt_parameter.get("max_tokens", 150),
+          top_p=gpt_parameter.get("top_p", 1),
+          frequency_penalty=gpt_parameter.get("frequency_penalty", 0),
+          presence_penalty=gpt_parameter.get("presence_penalty", 0),
+          stop=gpt_parameter.get("stop", None)
+        )
+        return response["choices"][0]["message"]["content"]
+    else:
+      # Legacy text completion (OpenAI only)
+      openai.api_base = OPENAI_BASE_URL
+      openai.api_key = openai_api_key
+      
+      response = openai.Completion.create(
+        model=gpt_parameter["engine"],
+        prompt=prompt,
+        temperature=gpt_parameter["temperature"],
+        max_tokens=gpt_parameter["max_tokens"],
+        top_p=gpt_parameter["top_p"],
+        frequency_penalty=gpt_parameter["frequency_penalty"],
+        presence_penalty=gpt_parameter["presence_penalty"],
+        stream=gpt_parameter["stream"],
+        stop=gpt_parameter["stop"]
+      )
+      return response.choices[0].text
+  except Exception as e: 
+    print(f"[LLM ERROR] {type(e).__name__}: {e}")
     return "TOKEN LIMIT EXCEEDED"
 
 
 def generate_prompt(curr_input, prompt_lib_file): 
   """
-  Takes in the current input (e.g. comment that you want to classifiy) and 
-  the path to a prompt file. The prompt file contains the raw str prompt that
-  will be used, which contains the following substr: !<INPUT>! -- this 
-  function replaces this substr with the actual curr_input to produce the 
-  final promopt that will be sent to the GPT3 server. 
-  ARGS:
-    curr_input: the input we want to feed in (IF THERE ARE MORE THAN ONE
-                INPUT, THIS CAN BE A LIST.)
-    prompt_lib_file: the path to the promopt file. 
-  RETURNS: 
-    a str prompt that will be sent to OpenAI's GPT server.  
+  Takes in the current input and the path to a prompt file.
   """
   if type(curr_input) == type("string"): 
     curr_input = [curr_input]
   curr_input = [str(i) for i in curr_input]
 
-  f = open(prompt_lib_file, "r")
+  f = open(prompt_lib_file, "r", encoding="utf-8")
   prompt = f.read()
   f.close()
   for count, i in enumerate(curr_input):   
@@ -273,59 +444,66 @@ def safe_generate_response(prompt,
   return fail_safe_response
 
 
-def get_embedding(text, model="text-embedding-ada-002"):
+def get_embedding(text, model=None):
+  """
+  Get embedding for text.
+  Note: Kimi API may not support embeddings. Fall back to OpenAI or use a local model.
+  """
   text = text.replace("\n", " ")
   if not text: 
     text = "this is blank"
-  return openai.Embedding.create(
-          input=[text], model=model)['data'][0]['embedding']
+  
+  # For Kimi/DeepSeek, we need to use a different approach since they don't have embedding API
+  if LLM_PROVIDER in ["kimi", "deepseek"]:
+    # Option 1: Return a simple hash-based vector (not semantic, but consistent)
+    # Option 2: Use OpenAI for embeddings even when using Kimi for chat
+    # Option 3: Use a local embedding model
+    
+    # Here we use a simple fallback - generate a deterministic pseudo-embedding
+    # This is not semantically meaningful but maintains compatibility
+    print(f"[WARNING] {LLM_PROVIDER.upper()} API does not support embeddings. Using fallback.")
+    
+    # Generate a simple hash-based embedding (1536 dimensions for compatibility)
+    import hashlib
+    hash_obj = hashlib.md5(text.encode())
+    hash_int = int(hash_obj.hexdigest(), 16)
+    
+    # Create a 1536-dim vector based on the hash
+    embedding = []
+    for i in range(1536):
+      hash_obj = hashlib.md5(f"{text}_{i}".encode())
+      val = int(hash_obj.hexdigest(), 16) % 10000 / 10000.0  # Normalize to 0-1
+      embedding.append(val * 2 - 1)  # Scale to -1 to 1
+    return embedding
+  
+  # OpenAI embedding
+  try:
+    if LLM_CLIENT:
+      response = LLM_CLIENT.embeddings.create(
+        input=[text],
+        model=model or "text-embedding-ada-002"
+      )
+      return response.data[0].embedding
+    else:
+      return openai.Embedding.create(
+        input=[text], 
+        model=model or "text-embedding-ada-002"
+      )['data'][0]['embedding']
+  except Exception as e:
+    print(f"[EMBEDDING ERROR] {e}")
+    # Return fallback embedding
+    import hashlib
+    embedding = []
+    for i in range(1536):
+      hash_obj = hashlib.md5(f"{text}_{i}".encode())
+      val = int(hash_obj.hexdigest(), 16) % 10000 / 10000.0
+      embedding.append(val * 2 - 1)
+    return embedding
 
 
 if __name__ == '__main__':
-  gpt_parameter = {"engine": "text-davinci-003", "max_tokens": 50, 
-                   "temperature": 0, "top_p": 1, "stream": False,
-                   "frequency_penalty": 0, "presence_penalty": 0, 
-                   "stop": ['"']}
-  curr_input = ["driving to a friend's house"]
-  prompt_lib_file = "prompt_template/test_prompt_July5.txt"
-  prompt = generate_prompt(curr_input, prompt_lib_file)
-
-  def __func_validate(gpt_response): 
-    if len(gpt_response.strip()) <= 1:
-      return False
-    if len(gpt_response.strip().split(" ")) > 1: 
-      return False
-    return True
-  def __func_clean_up(gpt_response):
-    cleaned_response = gpt_response.strip()
-    return cleaned_response
-
-  output = safe_generate_response(prompt, 
-                                 gpt_parameter,
-                                 5,
-                                 "rest",
-                                 __func_validate,
-                                 __func_clean_up,
-                                 True)
-
-  print (output)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+  # Test the LLM connection
+  print("Testing LLM connection...")
+  test_prompt = "What is 2+2? Answer with just the number."
+  response = ChatGPT_single_request(test_prompt)
+  print(f"Test response: {response}")

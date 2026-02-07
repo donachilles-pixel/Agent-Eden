@@ -35,6 +35,11 @@ from utils import *
 from maze import *
 from persona.persona import *
 
+# Budget monitoring imports
+import threading
+import signal
+import sys
+
 ##############################################################################
 #                                  REVERIE                                   #
 ##############################################################################
@@ -137,6 +142,35 @@ class ReverieServer:
     # cycle; this is to not kill our machine. 
     self.server_sleep = 0.1
 
+    # BUDGET MONITORING INITIALIZATION
+    if ENABLE_BUDGET_MONITOR:
+      self.budget_start_time = time.time()
+      self.total_llm_calls = 0
+      self.estimated_cost = 0.0
+      self.budget_limit_reached = False
+      self.persona_count = len(self.personas)
+      # Estimate cost per step for all personas
+      self.estimated_cost_per_step = (
+        self.persona_count * 
+        AVG_LLM_CALLS_PER_STEP_PER_PERSONA * 
+        COST_PER_LLM_CALL
+      )
+      print(f"\n{'='*60}")
+      print("[BUDGET] BUDGET MONITOR ENABLED")
+      print(f"   LLM Provider: {LLM_PROVIDER.upper()}")
+      if LLM_PROVIDER == "kimi":
+        print(f"   Model: {KIMI_MODEL}")
+      elif LLM_PROVIDER == "deepseek":
+        print(f"   Model: {DEEPSEEK_MODEL}")
+      else:
+        print(f"   Model: {OPENAI_MODEL}")
+      print(f"   Max Budget: ${MAX_BUDGET_PER_RUN:.2f}")
+      print(f"   Warning at: ${MAX_BUDGET_PER_RUN * BUDGET_WARNING_THRESHOLD:.2f}")
+      print(f"   Personas: {self.persona_count}")
+      print(f"   Est. cost per step: ${self.estimated_cost_per_step:.4f}")
+      print(f"   Max recommended steps: {int(MAX_BUDGET_PER_RUN / self.estimated_cost_per_step)}")
+      print(f"{'='*60}\n")
+
     # SIGNALING THE FRONTEND SERVER: 
     # curr_sim_code.json contains the current simulation code, and
     # curr_step.json contains the current step of the simulation. These are 
@@ -152,6 +186,71 @@ class ReverieServer:
     curr_step["step"] = self.step
     with open(f"{fs_temp_storage}/curr_step.json", "w") as outfile: 
       outfile.write(json.dumps(curr_step, indent=2))
+
+
+  def _update_budget_monitor(self):
+    """
+    Update budget monitoring statistics and display warnings if needed.
+    """
+    # Estimate LLM calls for this step
+    step_llm_calls = self.persona_count * AVG_LLM_CALLS_PER_STEP_PER_PERSONA
+    self.total_llm_calls += step_llm_calls
+    
+    # Update estimated cost
+    self.estimated_cost = self.total_llm_calls * COST_PER_LLM_CALL
+    
+    # Check for warning threshold (only warn once when crossing threshold)
+    warning_cost = MAX_BUDGET_PER_RUN * BUDGET_WARNING_THRESHOLD
+    if (self.estimated_cost >= warning_cost and 
+        self.estimated_cost - step_llm_calls * COST_PER_LLM_CALL < warning_cost):
+      print(f"\n{'='*60}")
+      print("[WARNING] BUDGET WARNING: 80% of budget used!")
+      print(f"   Estimated Cost: ${self.estimated_cost:.4f} / ${MAX_BUDGET_PER_RUN:.2f}")
+      print(f"   Steps: {self.step}")
+      print(f"   Remaining budget allows ~{int((MAX_BUDGET_PER_RUN - self.estimated_cost) / self.estimated_cost_per_step)} more steps")
+      print(f"{'='*60}\n")
+    
+    # Verbose logging every 100 steps
+    if VERBOSE_COST_LOGGING and self.step % 100 == 0:
+      runtime = time.time() - self.budget_start_time
+      print(f"[STATS] Step {self.step}: Cost ${self.estimated_cost:.4f} | "
+            f"Calls ~{self.total_llm_calls} | Runtime {runtime:.1f}s")
+
+
+  def get_budget_report(self):
+    """
+    Get a detailed budget usage report.
+    
+    INPUT
+      None
+    OUTPUT
+      String containing budget report
+    """
+    if not ENABLE_BUDGET_MONITOR:
+      return "Budget monitoring is disabled."
+    
+    runtime = time.time() - self.budget_start_time
+    remaining_budget = MAX_BUDGET_PER_RUN - self.estimated_cost
+    remaining_steps = int(remaining_budget / self.estimated_cost_per_step) if self.estimated_cost_per_step > 0 else 0
+    
+    report = f"""
+{'='*60}
+[BUDGET] BUDGET REPORT
+{'='*60}
+Budget Limit:       ${MAX_BUDGET_PER_RUN:.2f}
+Estimated Cost:     ${self.estimated_cost:.4f} ({self.estimated_cost/MAX_BUDGET_PER_RUN*100:.1f}%)
+Remaining Budget:   ${remaining_budget:.4f}
+{'='*60}
+Simulation Stats:
+  Steps Completed:  {self.step}
+  LLM Calls (est):  ~{self.total_llm_calls}
+  Runtime:          {runtime:.1f} seconds
+  Cost per step:    ${self.estimated_cost_per_step:.4f}
+{'='*60}
+Estimated Remaining Steps: ~{remaining_steps}
+{'='*60}
+"""
+    return report
 
 
   def save(self): 
@@ -185,6 +284,19 @@ class ReverieServer:
     for persona_name, persona in self.personas.items(): 
       save_folder = f"{sim_folder}/personas/{persona_name}/bootstrap_memory"
       persona.save(save_folder)
+    
+    # Save budget information if monitoring is enabled
+    if ENABLE_BUDGET_MONITOR:
+      budget_info = {
+        "estimated_cost": self.estimated_cost,
+        "total_llm_calls": self.total_llm_calls,
+        "steps": self.step,
+        "budget_limit": MAX_BUDGET_PER_RUN,
+        "saved_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+      }
+      budget_file = f"{sim_folder}/reverie/budget_info.json"
+      with open(budget_file, "w") as outfile:
+        json.dump(budget_info, outfile, indent=2)
 
 
   def start_path_tester_server(self): 
@@ -407,7 +519,31 @@ class ReverieServer:
           self.curr_time += datetime.timedelta(seconds=self.sec_per_step)
 
           int_counter -= 1
-          
+
+          # BUDGET MONITORING: Update and check
+          if ENABLE_BUDGET_MONITOR and not self.budget_limit_reached:
+            self._update_budget_monitor()
+            
+            # Check if we've reached the budget limit
+            if self.estimated_cost >= MAX_BUDGET_PER_RUN:
+              self.budget_limit_reached = True
+              print(f"\n{'='*60}")
+              print("🛑 BUDGET LIMIT REACHED!")
+              print(f"   Estimated Cost: ${self.estimated_cost:.4f}")
+              print(f"   Budget Limit: ${MAX_BUDGET_PER_RUN:.2f}")
+              print(f"   Steps Completed: {self.step}")
+              print(f"   LLM Calls: ~{self.total_llm_calls}")
+              print(f"{'='*60}\n")
+              
+              if AUTO_SAVE_ON_BUDGET_LIMIT:
+                print("💾 Auto-saving simulation...")
+                self.save()
+                print("[OK] Simulation saved successfully!")
+              
+              print("[WARNING] Simulation stopped to prevent excessive costs.")
+              print("   You can resume by starting a new run with remaining budget.\n")
+              break
+      
       # Sleep so we don't burn our machines. 
       time.sleep(self.server_sleep)
 
@@ -422,10 +558,24 @@ class ReverieServer:
     OUTPUT
       None
     """
+    global MAX_BUDGET_PER_RUN
     print ("Note: The agents in this simulation package are computational")
     print ("constructs powered by generative agents architecture and LLM. We")
     print ("clarify that these agents lack human-like agency, consciousness,")
     print ("and independent decision-making.\n---")
+    
+    # Print available commands help
+    print("\n[COMMANDS] AVAILABLE COMMANDS:")
+    print("   run <n>              - Run n steps")
+    print("   save                 - Save current simulation")
+    print("   fin                  - Save and finish")
+    print("   exit                 - Exit without saving")
+    if ENABLE_BUDGET_MONITOR:
+      print("   print budget         - Show budget report [BUDGET]")
+      print("   set budget <amount>  - Set new budget limit (e.g., set budget 20)")
+    print("   print current time   - Show simulation time")
+    print("   print persona schedule <name>  - Show persona's schedule")
+    print("---\n")
 
     # <sim_folder> points to the current simulation folder.
     sim_folder = f"{fs_storage}/{self.sim_code}"
@@ -465,6 +615,31 @@ class ReverieServer:
           # Runs the number of steps specified in the prompt.
           # Example: run 1000
           int_count = int(sim_command.split()[-1])
+          
+          # BUDGET CHECK: Warn before running if it might exceed budget
+          if ENABLE_BUDGET_MONITOR:
+            estimated_run_cost = int_count * self.estimated_cost_per_step
+            remaining_budget = MAX_BUDGET_PER_RUN - self.estimated_cost
+            
+            print(f"\n{'='*60}")
+            print(f"[STATS] BUDGET PREVIEW")
+            print(f"{'='*60}")
+            print(f"Steps to run:       {int_count}")
+            print(f"Estimated cost:     ${estimated_run_cost:.4f}")
+            print(f"Current cost:       ${self.estimated_cost:.4f}")
+            print(f"Budget limit:       ${MAX_BUDGET_PER_RUN:.2f}")
+            print(f"Remaining budget:   ${remaining_budget:.4f}")
+            
+            if estimated_run_cost > remaining_budget:
+              print(f"\n[WARNING] WARNING: This run may exceed your budget!")
+              print(f"   Will stop automatically when budget is reached.")
+            
+            if estimated_run_cost > remaining_budget * 0.5:
+              print(f"\n💡 Tip: Use 'print budget' to check detailed usage.")
+              print(f"       Use 'set budget <amount>' to adjust limit.\n")
+            else:
+              print()
+          
           rs.start_server(int_count)
 
         elif ("print persona schedule" 
@@ -550,6 +725,24 @@ class ReverieServer:
           ret_str += f'{self.curr_time.strftime("%B %d, %Y, %H:%M:%S")}\n'
           ret_str += f'steps: {self.step}'
 
+        elif ("print budget" 
+              in sim_command[:12].lower()): 
+          # Print the budget report
+          # Ex: print budget
+          ret_str += self.get_budget_report()
+
+        elif ("set budget" 
+              in sim_command[:10].lower()): 
+          # Set a new budget limit
+          # Ex: set budget 20
+          try:
+            new_budget = float(sim_command.split()[-1])
+            MAX_BUDGET_PER_RUN = new_budget
+            ret_str += f"[OK] Budget limit updated to ${new_budget:.2f}\n"
+            ret_str += self.get_budget_report()
+          except:
+            ret_str += "[ERROR] Error: Please provide a valid number. Example: set budget 20\n"
+
         elif ("print tile event" 
               in sim_command[:16].lower()): 
           # Print the tile events in the tile specified in the prompt 
@@ -605,9 +798,17 @@ if __name__ == '__main__':
   #                    "July1_the_ville_isabella_maria_klaus-step-3-21")
   # rs.open_server()
 
-  origin = input("Enter the name of the forked simulation: ").strip()
-  target = input("Enter the name of the new simulation: ").strip()
-
+  # Auto-start configuration (set these to skip prompts)
+  origin = "base_the_ville_isabella_maria_klaus"  # Base simulation to fork from
+  target = "my_first_simulation"  # Name for the new simulation
+  
+  # Interactive prompts if not configured above
+  if not origin:
+    origin = input("Enter the name of the forked simulation (or press Enter for new): ").strip()
+  if not target:
+    target = input("Enter the name of the new simulation: ").strip()
+  
+  print(f"[START] Fork: '{origin}' -> New: '{target}'")
   rs = ReverieServer(origin, target)
   rs.open_server()
 
