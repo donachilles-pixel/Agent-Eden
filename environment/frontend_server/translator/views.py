@@ -15,10 +15,26 @@ from django.http import HttpResponse, JsonResponse
 from global_methods import *
 
 from django.contrib.staticfiles.templatetags.staticfiles import static
+from django.conf import settings
 from .models import *
 
 def landing(request): 
-  context = {}
+  # Get list of available simulations from storage
+  simulations = []
+  storage_path = os.path.join(settings.BASE_DIR, 'storage')
+  if os.path.exists(storage_path):
+    for item in os.listdir(storage_path):
+      item_path = os.path.join(storage_path, item)
+      if os.path.isdir(item_path):
+        # Check if it has personas folder (valid simulation)
+        if os.path.exists(os.path.join(item_path, 'personas')):
+          simulations.append(item)
+  
+  simulations.sort(reverse=True)  # Newest first
+  
+  context = {
+    'simulations': simulations
+  }
   template = "landing/landing.html"
   return render(request, template, context)
 

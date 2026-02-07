@@ -2,9 +2,36 @@
 {% load staticfiles %}
 
 {% block content %}
-<div style="padding:2em">
-<img src="{% static 'img/atlas.png' %}">
-Your environment server is up and running! 
+<div style="padding:2em; max-width: 800px; margin: 0 auto;">
+  <h1>Generative Agents Simulator</h1>
+  
+  <div style="margin: 2em 0; padding: 1em; background: #f0f0f0; border-radius: 8px;">
+    <h2>Available Simulations</h2>
+    <ul style="list-style: none; padding: 0;">
+      {% for sim in simulations %}
+      <li style="margin: 0.5em 0; padding: 0.5em; background: white; border-radius: 4px;">
+        <a href="/replay/{{ sim }}/1/" style="text-decoration: none; color: #333;">
+          {{ sim }}
+        </a>
+      </li>
+      {% empty %}
+      <li style="color: #666;">No simulations found in storage/</li>
+      {% endfor %}
+    </ul>
+  </div>
+  
+  <div style="margin: 2em 0; padding: 1em; background: #e8f4e8; border-radius: 8px;">
+    <h3>How to use:</h3>
+    <ol>
+      <li>Run simulation from command line: <code>uv run python run_simulation.py</code></li>
+      <li>Refresh this page to see new simulations</li>
+      <li>Click on a simulation to view replay</li>
+    </ol>
+  </div>
+  
+  <div style="margin-top: 2em; font-size: 0.9em; color: #666;">
+    <p>Environment server is up and running!</p>
+    <p><a href="/simulator_home">Try simulator home (requires backend running)</a></p>
+  </div>
 </div>
 {% endblock content %}
-

@@ -800,13 +800,26 @@ if __name__ == '__main__':
 
   # Auto-start configuration (set these to skip prompts)
   origin = "base_the_ville_isabella_maria_klaus"  # Base simulation to fork from
-  target = "my_first_simulation"  # Name for the new simulation
+  target = ""  # Leave empty for auto-naming
   
   # Interactive prompts if not configured above
   if not origin:
     origin = input("Enter the name of the forked simulation (or press Enter for new): ").strip()
   if not target:
-    target = input("Enter the name of the new simulation: ").strip()
+    target = input("Enter the name of the new simulation (or press Enter for auto-naming): ").strip()
+  
+  # Auto-generate target name if not provided
+  if not target:
+    import datetime
+    timestamp = datetime.datetime.now().strftime("%Y_%m_%d_%H%M%S")
+    target = f"sim_{timestamp}"
+    
+    # Check if exists and add suffix if needed
+    base_target = target
+    counter = 1
+    while os.path.exists(f"{fs_storage}/{target}"):
+      target = f"{base_target}_{counter}"
+      counter += 1
   
   print(f"[START] Fork: '{origin}' -> New: '{target}'")
   rs = ReverieServer(origin, target)
